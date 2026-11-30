@@ -295,6 +295,7 @@ class AutopilotReel(unittest.TestCase):
         st, out = self.tick("2026-10-19 10:21")         # 6 minutes, still not filled: canceled
         t = st["day"]["trades"][0]
         self.assertEqual(t["status"], "missed")
+        self.assertIn("TSLA NICHT gekauft: Limit 364.77", out)
         self.assertEqual(mock_broker.S["orders"][t["order_id"]]["status"], "canceled")
         self.assertEqual(mock_broker.S["positions"], {})
 
@@ -307,6 +308,7 @@ class AutopilotReel(unittest.TestCase):
         st, out = self.tick("2026-10-19 10:17")
         t = st["day"]["trades"][0]
         self.assertEqual((t["status"], t["fill_price"], t["qty"]), ("open", 364.60, 7.0))
+        self.assertIn("KAUF 7 TSLA ausgeführt @ 364.60", out)
 
     def test_limit_with_1R_target_is_blocked_with_the_reason(self):
         # a limit above the signal makes reward:risk < 1 at a 1R target: trader-budget refuses, and says why

@@ -212,7 +212,7 @@ class Pilot:
         print("[%s] %-5s %s" % (rec["t"], level, msg), flush=True)
         if not self.sim and not self.fixed_now:
             if level == "trade":
-                notify.send(("📈 " if "BUY" in msg or "SHORT" in msg else "🔔 ") + msg)
+                notify.send(("📈 " if msg.startswith(("KAUF", "SHORT")) else "" if msg[:1] in "✅⏭" else "🔔 ") + msg)
             elif level == "error":
                 notify.send("⚠️ Fehler: " + msg, key="err:" + msg[:60])
 
@@ -1199,10 +1199,16 @@ class Pilot:
         c["result"] = "ORDER PLACED"
         self.ok(c, "broker", "bracket %s %s %s sent to Alpaca paper (id %s…), filled %s @ %s" % (
             "buy" if side == "buy" else "short", order["qty"], sym, oid[:8], fq or "-", fp or "-"))
-        self.event("trade", "%s %s %s (paper) entry %.2f stop %.2f target %.2f, filled %s @ %s" % (
-            "BUY" if side == "buy" else "SHORT", order["qty"], sym, plan["entry"], plan["stop"], plan["target"],
-            fq or "-", fp or "-"),
-            order_id=oid)
+        word = "KAUF" if side == "buy" else "SHORT"
+        if fq and float(fq) > 0:
+            msg = "%s %s %s ausgeführt @ %.2f (Signal %.2f) · Stop %.2f · Ziel %.2f" % (
+                word, fq, sym, float(fp), plan["entry"], plan["stop"], plan["target"])
+        else:
+            msg = ("%s-Order %s %s platziert, Limit %s (Signal %.2f) · Stop %.2f · Ziel %.2f · wartet bis zu %s Min "
+                   "auf Ausführung, sonst wird sie storniert" % (
+                       word, order["qty"], sym, order.get("limit_price") or "Markt", plan["entry"], plan["stop"],
+                       plan["target"], self.ap.get("entry_limit_timeout_min", 5)))
+        self.event("trade", msg, order_id=oid)
 
     # ------------------------------------------------------------ while it is open
     def monitor(self):
@@ -1224,8 +1230,8 @@ class Pilot:
                     if float(o.get("filled_qty") or 0) == 0:
                         t["status"] = "missed"
                         t["note"] = "limit %.2f not filled within %d min" % (t.get("limit_price") or 0, waited)
-                        self.event("info", "%s: limit entry %.2f not filled in %d min, canceled (missed)" % (
-                            t["symbol"], t.get("limit_price") or 0, waited))
+                        self.event("trade", "⏭ %s NICHT gekauft: Limit %.2f in %d Min nicht erreicht (Kurs lief davon), "
+                                   "Order storniert" % (t["symbol"], t.get("limit_price") or 0, waited))
                         continue
             if o.get("status") in ("canceled", "rejected", "expired") and float(o.get("filled_qty") or 0) == 0:
                 t["status"] = "rejected"
@@ -1234,7 +1240,12 @@ class Pilot:
             fq, fp = float(o.get("filled_qty") or 0), o.get("filled_avg_price")
             if fq > 0 and not t.get("fill_recorded"):
                 self.record_fill(t, t.get("side", "buy"), fq, fp)
+                was_pending = t.get("status") == "pending"
                 t.update(fill_recorded=True, fill_price=float(fp), status="open", qty=fq)
+                if was_pending:
+                    self.event("trade", "✅ %s %g %s ausgeführt @ %.2f (Limit %s)" % (
+                        "KAUF" if t.get("side", "buy") == "buy" else "SHORT", float(fq), t["symbol"], float(fp),
+                        t.get("limit_price") or "-"))
                 if t.get("exit_mode") in fx.TRAILING and not t.get("target_cap"):
                     self.start_trailing(t)
             legs = o.get("legs") or []
