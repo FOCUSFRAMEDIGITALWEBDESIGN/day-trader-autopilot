@@ -92,8 +92,31 @@ def trail_level(mode, fill, stop, risk, high, atr_value=None, k=2.0):
     return math.floor(round(st * 100, 4)) / 100.0      # away from the trade, shorts (negative) too
 
 
-def simulate_exit(bars, fill, stop, target, risk, mode, at_R=1.0, atr_value=None, k=2.0):
+def stop_fill(b, st, slip=0.0):
+    """Where a stop at `st` really fills in bar b. slip=0: exactly at the stop (the old, kind
+    assumption). slip>0: `slip` of the way from the stop down to the bar's low, and never above
+    the bar's open (a gap through the stop fills at the open). 0.5 = halfway, what the live
+    fills of fast movers (COHU, RBC) looked like."""
+    if not slip:
+        return st
+    return min(b["o"], st - slip * (st - b["l"]))
+
+
+def stop_atr(bars, entry, k=1.5, side="buy"):
+    """A stop k x ATR(14) away from the entry, on the session's bars up to the signal bar,
+    rounded away from the trade to the cent. None if there are no bars."""
+    import math
+    a = atr(bars)
+    if not a:
+        return None
+    if side == "buy":
+        return math.floor(round((entry - k * a) * 100, 4)) / 100.0
+    return math.ceil(round((entry + k * a) * 100, 4)) / 100.0
+
+
+def simulate_exit(bars, fill, stop, target, risk, mode, at_R=1.0, atr_value=None, k=2.0, slip=0.0):
     """Walk the bars after the fill. Returns R (per full position).
+    slip: how far a stop fills past its price (stop_fill); 0 = exactly at the stop.
 
     fixed:     stop / target / last close
     breakeven: once a bar's high reaches fill + at_R x risk, the stop moves to the fill
@@ -113,13 +136,13 @@ def simulate_exit(bars, fill, stop, target, risk, mode, at_R=1.0, atr_value=None
         high = fill
         for b in bars:
             if b["l"] <= st:
-                return (st - fill) / risk
+                return (stop_fill(b, st, slip) - fill) / risk
             high = max(high, b["h"])
             st = trail_level(mode, fill, st, risk, high, atr_value, k)   # counts from the next bar
         return (bars[-1]["c"] - fill) / risk
     for b in bars:
         if b["l"] <= st:
-            r = (st - fill) / risk
+            r = (stop_fill(b, st, slip) - fill) / risk
             return r if half is None else 0.5 * half + 0.5 * r
         if b["h"] >= target:
             r = (target - fill) / risk

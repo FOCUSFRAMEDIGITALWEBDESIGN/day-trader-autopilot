@@ -243,16 +243,19 @@ def main(argv=None):
               "Vorsprung zu klein (%.3f R, nötig %.3f)" % (best["lcb"] - (cur_r.get("lcb") or 0), MIN_GAIN_R)
         log("Plan bleibt: %s" % why)
         record["result"] = "behalten: " + why
-    # setup B: the 5-minute range on stocks in play, judged on its own with the current exits
+    # setup B: the opening range on stocks in play with its own stop, judged on its own with the current exits
     try:
-        b_cfg = (rj(ap_path) or cfg).get("setup_b") or {"enabled": True, "or_minutes": 5, "last_entry": "10:30"}
-        b_rows = rsch.in_play_rows(rsch.build_rows(data, int(b_cfg.get("or_minutes", 5)), b_cfg.get("last_entry", "10:30")))
-        b_set = dict(cur if not switch else best["settings"], or_minutes=int(b_cfg.get("or_minutes", 5)),
-                     last_entry=b_cfg.get("last_entry", "10:30"), max_pct_over=0, gap_filter=False, rvol_min=0)
+        b_cfg = (rj(ap_path) or cfg).get("setup_b") or {"enabled": True, "or_minutes": 15, "last_entry": "10:30",
+                                                         "stop": "atr:1.5"}
+        b_rows = rsch.in_play_rows(rsch.build_rows(data, int(b_cfg.get("or_minutes", 15)), b_cfg.get("last_entry", "10:30")))
+        b_set = dict(cur if not switch else best["settings"], or_minutes=int(b_cfg.get("or_minutes", 15)),
+                     last_entry=b_cfg.get("last_entry", "10:30"), max_pct_over=0, gap_filter=False, rvol_min=0,
+                     stop=b_cfg.get("stop") or "atr:1.5")
         b_edge = cur_edge if not switch else best["edge"]
         b_res = summary(rsch.gated(data, b_rows, b_set, recent, [b_edge], 400 if big else REPLAYS)[b_edge])
         record["setup_b"] = dict(b_res, enabled_before=bool(b_cfg.get("enabled", True)))
-        log("Setup B (5-Min-Range, Stocks in Play): n=%s, Ø %s R" % (b_res["n"], b_res["mean"]))
+        log("Setup B (%s-Min-Range, Stocks in Play, Stop %s): n=%s, Ø %s R" % (
+            b_set["or_minutes"], b_set["stop"], b_res["n"], b_res["mean"]))
         want = None
         if b_res["n"] >= min_trades and b_res["mean"] is not None:
             if b_cfg.get("enabled", True) and b_res["mean"] < 0:

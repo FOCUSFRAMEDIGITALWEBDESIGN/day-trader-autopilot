@@ -125,8 +125,14 @@ Leerverkäufe erst ab $2.000 erlaubt.
 - **Ereignistage:** `config/events.json` (Fed-Zinsentscheide, US-Inflationsdaten; Quellen in der Datei). Am Fed-Tag
   keine Einstiege nach 12:00 und flat um 13:55 (`event_actions`). Aktien mit Quartalszahlen am selben Tag werden
   ausgelassen (Nasdaq-Kalender, `earnings_action`).
-- **Setup B:** 5-Minuten-Opening-Range nur auf den Stocks in Play, Einstiege 9:40–10:30 (`setup_b`). Das Lernmodul
-  bewertet es jede Woche getrennt und schaltet es bei klarer Datenlage ein oder aus.
+- **Setup B:** 15-Minuten-Opening-Range nur auf den Stocks in Play, Einstiege 9:50–10:30, Stop 1,5 × ATR
+  statt Range-Mitte (`setup_b`, `"stop": "atr:1.5"`). Bricht eine Aktie in Play aus, ist das B's Trade, Setup A
+  lässt sie dann aus. Das Lernmodul bewertet B jede Woche getrennt und schaltet es bei klarer Datenlage ein oder aus.
+- **Puffer für Stop-Ausführung:** Bei schnellen Aktien füllt ein Stop oft schlechter als sein Preis. Die Stückzahl
+  wird so gerechnet, als würde der Stop 25 % schlechter füllen (`stop_slip_buffer_pct`); der echte Verlust am Stop
+  passt dann trotzdem in den Max-Verlust pro Trade.
+- **Ehrlicher Backtest:** Lernmodul und Taktik-Vergleich rechnen Stops nicht mehr exakt am Stop-Preis, sondern
+  auf halbem Weg zum Tief der Kerze (nie besser als die Eröffnung, `SLIP = 0.5`).
 
 ## Long und Short, Stocks in Play
 

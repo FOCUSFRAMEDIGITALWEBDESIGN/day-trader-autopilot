@@ -100,8 +100,9 @@ DEFAULTS = {
     "event_last_entry": "12:00",
     "event_flat_by": "13:55",
     "earnings_action": "skip",
-    "setup_b": {"enabled": True, "or_minutes": 5, "last_entry": "10:30", "entries_from": "09:40",
-                "only_in_play": True},
+    "setup_b": {"enabled": True, "or_minutes": 15, "last_entry": "10:30", "entries_from": "09:50",
+                "only_in_play": True, "stop": "atr:1.5", "v": 2},
+    "stop_slip_buffer_pct": 25,
     "entry_order": "limit",
     "entry_limit_buffer_R": 0.1,
     "entry_limit_timeout_min": 5,
@@ -180,6 +181,7 @@ class Pilot:
         user = rj(os.path.join(T, "autopilot.json"), {}) or {}
         self.ap = dict(DEFAULTS)
         self.ap.update(user)
+        self.migrate(user)
         if not self.cfg.get("paper", True):
             raise SystemExit("trader/config.json has \"paper\": false. The autopilot only trades paper accounts.")
         key, secret = load_keys(ROOT)
@@ -189,6 +191,20 @@ class Pilot:
         self.state_path = os.path.join(AP, "state.json")
         self.state = rj(self.state_path, {}) or {}
         self.last_error = None
+
+    def migrate(self, user):
+        """Setup B v1 (5-minute range, stop at its middle) lost money once stop slippage was
+        counted (-0.05 R); v2 is the 15-minute range on stocks in play with a 1.5 x ATR stop
+        (+0.09 R). An old trader/autopilot.json is moved to v2 once, keeping on/off."""
+        b = user.get("setup_b")
+        if isinstance(b, dict) and int(b.get("v", 1)) < 2:
+            nb = dict(DEFAULTS["setup_b"], enabled=b.get("enabled", True))
+            self.ap["setup_b"] = nb
+            user = dict(user, setup_b=nb)
+            try:
+                wj(os.path.join(T, "autopilot.json"), user)
+            except OSError:
+                pass
 
     # ------------------------------------------------------------ clock
     def now_utc(self):
@@ -657,16 +673,18 @@ class Pilot:
     def scan_and_trade(self, mins):
         d = self.state
         setups = []
-        if mins >= 570 + int(self.ap["or_minutes"]) + 5 and \
-                mins <= hm(self.ap.get("last_entry") or self.cfg.get("no_entries_after", "15:30")):
-            setups.append({"name": "ORB %d min" % int(self.ap["or_minutes"]), "suffix": "",
-                           "or_minutes": int(self.ap["or_minutes"]), "symbols": d["symbols"]})
+        # setup B first: on a stock in play the same breakout is B's trade (its own stop), not A's
         b = self.setup_b()
         if b:
             syms = [r["symbol"] for r in d.get("in_play") or []] if b.get("only_in_play", True) else d["symbols"]
             if syms and 570 + int(b["or_minutes"]) + 5 <= mins <= hm(b.get("last_entry", "10:30")):
                 setups.append({"name": "ORB %d min (in play)" % int(b["or_minutes"]), "suffix": ":B",
-                               "or_minutes": int(b["or_minutes"]), "symbols": syms, "entries_from": b.get("entries_from")})
+                               "or_minutes": int(b["or_minutes"]), "symbols": syms, "entries_from": b.get("entries_from"),
+                               "stop": b.get("stop")})
+        if mins >= 570 + int(self.ap["or_minutes"]) + 5 and \
+                mins <= hm(self.ap.get("last_entry") or self.cfg.get("no_entries_after", "15:30")):
+            setups.append({"name": "ORB %d min" % int(self.ap["or_minutes"]), "suffix": "",
+                           "or_minutes": int(self.ap["or_minutes"]), "symbols": d["symbols"]})
         for su in setups:
             self.scan_setup(mins, su)
 
@@ -729,9 +747,13 @@ class Pilot:
             key = (sym if h["side"] == "buy" else sym + ":short") + su["suffix"]
             if key in d["candidates"]:
                 continue
+            if not su["suffix"] and (key + ":B") in d["candidates"]:
+                continue        # setup B already took this stock and side today
             age = mins - hm(h["at"])
             c = {"symbol": sym, "side": h["side"], "first_seen": self.ny().strftime("%H:%M"), "scan": h, "stages": {},
                  "setup": su["name"], "or_minutes": su["or_minutes"], "entries_from": su.get("entries_from")}
+            if su.get("stop"):
+                c["stop_rule"] = su["stop"]
             d["candidates"][key] = c
             self.bump("scanner")
             if age > int(self.ap["max_signal_age_min"]):
@@ -836,11 +858,16 @@ class Pilot:
             trigger=trig, opening_range=js.get("opening_range"))
 
         # 4. exit plan
-        code, js, err = self.tool_json("exit", "plan", "--stop", self.ap["stop"], "--target", self.ap["target"],
+        stop_arg, stop_label = self.stop_for(c, trig["price"], int(trig["bar_index"]), "buy")
+        if not stop_arg:
+            return self.reject(c, "exit", stop_label)
+        code, js, err = self.tool_json("exit", "plan", "--stop", stop_arg, "--target", self.ap["target"],
                                        "--write", now=True, timeout=120)
         if code != 0 or not js or not js.get("stop"):
             return self.reject(c, "exit", "exit planner refused: %s" % ((js or {}).get("error") or err))
         plan = js
+        if stop_label:
+            plan["stop_label"] = stop_label
         risk_pct = plan["risk_per_share"] / plan["entry"] * 100
         if not (float(self.ap["min_risk_pct"]) <= risk_pct <= float(self.ap["max_risk_pct"])):
             return self.reject(c, "exit", "risk %.2f%% of the price is outside %.2f-%.2f%%" % (
@@ -921,7 +948,7 @@ class Pilot:
             os.remove(os.path.join(T, "orders.json"))
         except OSError:
             pass
-        size_args = ["--write"]
+        size_args = ["--write", "--config", self.rules_for(c)]
         lim = self.entry_limit(plan, "buy")
         if lim:
             size_args += ["--limit", "%.2f" % lim]
@@ -969,9 +996,12 @@ class Pilot:
             h["at"], h["price"], h["pct_over"], h["or_low"], self.feature_note(c.get("features"))),
             trigger=trig, opening_range={"high": h["or_high"], "low": h["or_low"], "minutes": n * 5})
         # 4. exit plan (mirror of trader-exit) -> trader/plan.json for the Time Machine
+        stop_arg, stop_label = self.stop_for(c, h["price"], int(h["bar_index"]), "sell")
+        if not stop_arg:
+            return self.reject(c, "exit", stop_label)
         plan, why = shorts.plan_short(sym, self.state["date"], h["price"], h["at"], h["bar_index"], h["or_high"],
-                                      h["or_low"], self.ap["stop"], self.ap["target"], self.flat_by_today(),
-                                      n * 5)
+                                      h["or_low"], stop_arg, self.ap["target"], self.flat_by_today(),
+                                      n * 5, stop_label=stop_label)
         if not plan:
             return self.reject(c, "exit", "short plan refused: " + why)
         risk_pct = plan["risk_per_share"] / plan["entry"] * 100
@@ -998,7 +1028,7 @@ class Pilot:
             return self.reject(c, "budget", "Alpaca cannot short %s (not shortable / hard to borrow)" % sym)
         # 6. budget (mirror of trader-budget)
         pf = rj(os.path.join(T, "portfolio.json"), {}) or {}
-        order, why = shorts.size_short(self.cfg, plan, price=last, cash=pf.get("cash"),
+        order, why = shorts.size_short(rj(self.rules_for(c), self.cfg), plan, price=last, cash=pf.get("cash"),
                                        limit=self.entry_limit(plan, "sell"))
         if not order:
             return self.reject(c, "budget", "short size refused: " + why)
@@ -1020,6 +1050,12 @@ class Pilot:
         Written to trader/autopilot/rules-*.json, the user's config is never changed."""
         cfg = dict(self.cfg)
         tag = []
+        buf = float(self.ap.get("stop_slip_buffer_pct") or 0)
+        if buf > 0 and cfg.get("max_loss_per_trade_usd"):
+            # a stop in a fast stock fills past its price: size as if it filled buf % worse, so
+            # the real loss at the stop still fits the max loss per trade
+            cfg["max_loss_per_trade_usd"] = round(float(cfg["max_loss_per_trade_usd"]) / (1 + buf / 100), 2)
+            tag.append("slip")
         if c.get("side") == "sell":
             cfg["allow_short"] = True
             tag.append("short")
@@ -1031,6 +1067,27 @@ class Pilot:
         path = os.path.join(AP, "rules-%s.json" % "-".join(tag))
         wj(path, cfg)
         return path
+
+    def stop_for(self, c, entry, bar_index, side):
+        """The stop rule for trader-exit / plan_short: the setup's own (setup B) or the plan's.
+        An ATR stop (atr:K) is worked out here on today's bars up to the signal bar and handed
+        on as price:X. -> (stop argument, label) or (None, refusal)."""
+        rule = c.get("stop_rule") or self.ap["stop"]
+        if not str(rule).startswith("atr:"):
+            return rule, None
+        k = float(str(rule)[4:])
+        try:
+            D, _ = self._sessions(c["symbol"], "1d")
+            bars = [D[i] for i in sorted(D) if i <= bar_index]
+        except Exception as e:
+            return None, "no bars for the %s stop: %s" % (rule, str(e)[:100])
+        if len(bars) < 3:
+            return None, "the %s stop needs 3 bars of today, found %d" % (rule, len(bars))
+        st = fx.stop_atr(bars, entry, k, side)
+        if not st or st <= 0:
+            return None, "no ATR for the %s stop" % rule
+        c["atr_stop"] = {"atr": round(fx.atr(bars), 4), "k": k, "stop": st}
+        return "price:%.2f" % st, "%g x ATR (%.2f)" % (k, fx.atr(bars))
 
     def entry_limit(self, plan, side):
         """A limit entry a little past the signal price (entry_limit_buffer_R x risk), or None for market."""

@@ -22,7 +22,8 @@ import features as fx  # noqa: E402
 
 tm = bt.tm
 FLAT = bt.FLAT_SLOT
-STOPS = ["or-mid", "or-low"]
+STOPS = ["or-mid", "or-low", "atr:1.5"]
+SLIP = 0.5     # a stop fills halfway between its price and the bar's low (features.stop_fill)
 TARGETS = ["1.5R", "2R", "3R"]
 EXITS = ["fixed", "breakeven", "partial", "trail_r", "trail_atr:1.5", "trail_atr:3"]
 ROWSETS = {"or_minutes": [15, 30], "last_entry": ["10:30", "11:30", "12:30"]}
@@ -100,7 +101,12 @@ def build_rows(data, or_minutes, last_entry):
                 after = D[k + 1:FLAT + 1]
                 a14 = fx.atr(D[:k + 1])
                 for st in STOPS:
-                    stop = tm.cents_away((oh + ol) / 2 if st == "or-mid" else ol, True)
+                    if st.startswith("atr:"):
+                        stop = fx.stop_atr(D[:k + 1], sig, float(st[4:]))
+                        if stop is None:
+                            continue
+                    else:
+                        stop = tm.cents_away((oh + ol) / 2 if st == "or-mid" else ol, True)
                     risk = sig - stop
                     if risk <= 0 or not (0.15 <= risk / abs(sig) * 100 <= 2.5):
                         continue
@@ -117,7 +123,7 @@ def build_rows(data, or_minutes, last_entry):
                                 row["R"][(st, tg, ex)] = done[0]   # no target: the same for every target
                                 continue
                             row["R"][(st, tg, ex)] = fx.simulate_exit(after, fill, stop, target, risk, mode,
-                                                                      atr_value=a14, k=float(kk or 2))
+                                                                      atr_value=a14, k=float(kk or 2), slip=SLIP)
                 if row["R"]:
                     if side == "sell":
                         row["entry"] = -sig

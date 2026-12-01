@@ -103,10 +103,12 @@
  "in_play_universe": 1500,
  "setup_b": {
   "enabled": true,
-  "or_minutes": 5,
+  "or_minutes": 15,
   "last_entry": "10:30",
-  "entries_from": "09:40",
-  "only_in_play": true
+  "entries_from": "09:50",
+  "only_in_play": true,
+  "stop": "atr:1.5",
+  "v": 2
  },
  "entry_order": "limit",
  "entry_limit_buffer_R": 0.1,
@@ -123,5 +125,6 @@
  "account_profile": {
   "capital": 2000.0,
   "set": "via profile"
- }
+ },
+ "stop_slip_buffer_pct": 25
 }

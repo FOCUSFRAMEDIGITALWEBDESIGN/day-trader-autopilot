@@ -72,10 +72,14 @@ def scan_breakdowns(scanmod, symbols, day, cutoff, n_range, min_price=0.0, offli
 
 
 # ---------------------------------------------------------------- 2. the plan (mirror of trader-exit)
-def plan_short(sym, date, entry, entry_time, entry_bar, or_high, or_low, stop_rule, target, flat_by, or_minutes):
-    """Stop above the entry (range midpoint or range high), rounded UP; target = entry - R x risk.
+def plan_short(sym, date, entry, entry_time, entry_bar, or_high, or_low, stop_rule, target, flat_by, or_minutes,
+               stop_label=None):
+    """Stop above the entry (range midpoint, range high, or price:X), rounded UP; target = entry - R x risk.
     Returns (plan, refusal)."""
-    stop = _cents_up((or_high + or_low) / 2 if stop_rule == "or-mid" else or_high)
+    if str(stop_rule).startswith("price:"):
+        stop = _cents_up(float(str(stop_rule)[6:]))
+    else:
+        stop = _cents_up((or_high + or_low) / 2 if stop_rule == "or-mid" else or_high)
     risk = round(stop - entry, 4)
     if risk <= 0:
         return None, "the stop %.2f is not above the entry %.2f" % (stop, entry)
@@ -88,8 +92,10 @@ def plan_short(sym, date, entry, entry_time, entry_bar, or_high, or_low, stop_ru
     return {"created_by": "autopilot-short", "symbol": sym, "side": "sell", "date": date, "setup": "orb",
             "entry": entry, "entry_time": entry_time, "entry_bar": entry_bar, "interval": "5m",
             "opening_range": {"high": or_high, "low": or_low, "minutes": or_minutes},
-            "stop": stop, "stop_rule": "or_mid" if stop_rule == "or-mid" else "or_high",
-            "stop_label": "opening-range midpoint" if stop_rule == "or-mid" else "opening-range high",
+            "stop": stop, "stop_rule": "price" if str(stop_rule).startswith("price:") else
+            "or_mid" if stop_rule == "or-mid" else "or_high",
+            "stop_label": stop_label or ("price %.2f" % stop if str(stop_rule).startswith("price:") else
+                                         "opening-range midpoint" if stop_rule == "or-mid" else "opening-range high"),
             "target": tgt, "target_r": r, "target_label": "%gR" % r, "risk_per_share": round(risk, 2),
             "reward_risk": round((entry - tgt) / risk, 2), "flat_by": flat_by}, None
 

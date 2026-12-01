@@ -73,7 +73,7 @@ class AutopilotReel(unittest.TestCase):
         shutil.rmtree(self.d, ignore_errors=True)
 
     def autopilot(self, ap):
-        json.dump(dict({"entry_order": "market"}, **dict(ap, sim=SIM, symbols=["TSLA"], premarket_scan=False)),
+        json.dump(dict({"entry_order": "market", "stop_slip_buffer_pct": 0}, **dict(ap, sim=SIM, symbols=["TSLA"], premarket_scan=False)),
                   open(os.path.join(self.d, "trader", "autopilot.json"), "w"))
 
     def tick(self, now):
@@ -209,7 +209,7 @@ class AutopilotReel(unittest.TestCase):
         reflect(os.path.join(fx, "trader-entry", "TSLA-2026-10-19-5m.json"), os.path.join(self.d, "refl", "TSLA.json"))
         reflect(os.path.join(fx, "trader-timemachine", "TSLA-60d5m.json.gz"), os.path.join(self.d, "refl", "TSLA-60d.json.gz"))
         sim = dict(SIM, scan="refl/TSLA.json", entry="refl/TSLA.json", tm="refl/TSLA-60d.json.gz")
-        ap = dict({"entry_order": "market", "sides": "short", "target": "1R", "tm_hist_min_avg_R": None, "tm_min_edge_pts": -99,
+        ap = dict({"entry_order": "market", "stop_slip_buffer_pct": 0, "sides": "short", "target": "1R", "tm_hist_min_avg_R": None, "tm_min_edge_pts": -99,
                    "tm_min_avg_R": -9, "tm_replays": 2000, "gap_filter": False}, **extra)
         json.dump(dict(ap, sim=sim, symbols=["TSLA"], premarket_scan=False),
                   open(os.path.join(self.d, "trader", "autopilot.json"), "w"))
@@ -356,33 +356,68 @@ class AutopilotReel(unittest.TestCase):
         self.assertIn("earnings today (after the close)", c["why"])
         self.assertEqual(st["day"]["trades"], [])
 
-    def test_setup_b_five_minute_range_on_stocks_in_play(self):
+    def setup_b_day(self, ap):
         import datetime
-        # setup A is over at 10:00; only setup B (5-minute range, in-play stocks, entries until 10:30) can trade
-        self.autopilot({"target": "1R", "tm_hist_min_avg_R": None, "tm_min_edge_pts": -99, "tm_min_avg_R": -9,
-                        "tm_replays": 2000, "last_entry": "10:00", "sim_in_play": True,
-                        "setup_b": {"enabled": True, "or_minutes": 5, "last_entry": "10:30", "entries_from": "09:40",
-                                    "only_in_play": True}})
+        self.autopilot(dict({"target": "1R", "tm_hist_min_avg_R": None, "tm_min_edge_pts": -99, "tm_min_avg_R": -9,
+                             "tm_replays": 2000, "sim_in_play": True}, **ap))
         os.makedirs(os.path.join(self.d, "trader", "autopilot"), exist_ok=True)
         json.dump({"built": datetime.date.today().isoformat(), "symbols": [{"symbol": "TSLA"}]},
                   open(os.path.join(self.d, "trader", "autopilot", "liquid.json"), "w"))
-        mock_broker.S["snapshots"] = {"TSLA": {"dailyBar": {"o": 360.5, "c": 359, "v": 6e6},
+        mock_broker.S["snapshots"] = {"TSLA": {"dailyBar": {"o": 360.5, "c": 359, "v": 1.2e7},
                                                "prevDailyBar": {"c": 354.72, "v": 9e7}}}
         try:
-            self.tick("2026-10-19 09:36")                   # in play is ranked after the 5-minute range
-            st, out = self.tick("2026-10-19 10:15")
+            self.tick("2026-10-19 09:51")                   # in play is ranked after the 15-minute range
+            return self.tick("2026-10-19 10:15")
         finally:
             mock_broker.S.pop("snapshots", None)
+
+    def test_setup_b_in_play_with_atr_stop(self):
+        # setup A is over at 10:00; only setup B (15-minute range, in-play stocks, 1.5 x ATR stop) can trade
+        st, out = self.setup_b_day({"last_entry": "10:00"})
         self.assertEqual(st["day"]["in_play"][0]["symbol"], "TSLA")
         c = st["day"]["candidates"][0]
-        self.assertEqual((c["setup"], c["or_minutes"]), ("ORB 5 min (in play)", 5))
+        self.assertEqual((c["setup"], c["or_minutes"]), ("ORB 15 min (in play)", 15))
         self.assertEqual(c["result"], "ORDER PLACED", c["stages"])
+        a = c["atr_stop"]
+        self.assertEqual(a["k"], 1.5)
+        self.assertEqual(c["plan"]["stop"], a["stop"])
+        self.assertIn("ATR", c["plan"]["stop_label"])
+        entry = c["stages"]["entry"]["trigger"]["price"]
+        self.assertAlmostEqual(entry - a["stop"], 1.5 * a["atr"], delta=0.011)
         t = st["day"]["trades"][0]
-        self.assertEqual(t["setup"], "ORB 5 min (in play)")
+        self.assertEqual(t["setup"], "ORB 15 min (in play)")
         rules = json.load(open(os.path.join(self.d, "trader", "autopilot", "rules-b.json")))
-        self.assertEqual(rules["no_entries_before"], "09:40")
+        self.assertEqual(rules["no_entries_before"], "09:50")
         cfg = json.load(open(os.path.join(self.d, "trader", "config.json")))
         self.assertEqual(cfg["no_entries_before"], "09:45")    # the user's rules are unchanged
+
+    def test_setup_a_does_not_take_what_b_took(self):
+        st, out = self.setup_b_day({})
+        keys = sorted(c["setup"] for c in st["day"]["candidates"])
+        self.assertEqual(keys, ["ORB 15 min (in play)"])          # one breakout, one trade
+        self.assertEqual(len(st["day"]["trades"]), 1)
+
+    def test_old_setup_b_is_moved_to_v2(self):
+        self.autopilot({"setup_b": {"enabled": False, "or_minutes": 5, "last_entry": "10:30", "entries_from": "09:40",
+                                    "only_in_play": True}})
+        self.tick("2026-10-19 08:00")
+        b = json.load(open(os.path.join(self.d, "trader", "autopilot.json")))["setup_b"]
+        self.assertEqual((b["or_minutes"], b["stop"], b["entries_from"], b["v"], b["enabled"]),
+                         (15, "atr:1.5", "09:50", 2, False))            # on/off is kept
+
+    def test_slippage_buffer_sizes_smaller(self):
+        self.autopilot({"target": "1R", "tm_hist_min_avg_R": -0.10, "tm_replays": 2000})
+        st0, _ = self.tick("2026-10-19 10:15")
+        q0 = st0["day"]["trades"][0]["qty"]
+        self.tearDown(); self.setUp()
+        self.autopilot({"target": "1R", "tm_hist_min_avg_R": -0.10, "tm_replays": 2000, "stop_slip_buffer_pct": 25})
+        st1, _ = self.tick("2026-10-19 10:15")
+        t = st1["day"]["trades"][0]
+        cfg = json.load(open(os.path.join(self.d, "trader", "config.json")))
+        rules = json.load(open(os.path.join(self.d, "trader", "autopilot", "rules-slip.json")))
+        self.assertEqual(rules["max_loss_per_trade_usd"], round(cfg["max_loss_per_trade_usd"] / 1.25, 2))
+        self.assertLess(t["qty"], q0)
+        self.assertLessEqual(t["max_loss"] * 1.25, cfg["max_loss_per_trade_usd"] + 0.01)
 
     def test_account_profile_and_short_minimum(self):
         env = dict(os.environ, ALPACA_API_KEY="SIM", ALPACA_SECRET_KEY="SIM")

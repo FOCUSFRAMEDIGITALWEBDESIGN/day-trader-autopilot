@@ -10,10 +10,13 @@ The fill is the open of the bar after the signal, everything is flat at the 15:5
   ORB 15 + Stärke    the live plan, only when the stock is stronger than SPY and SPY agrees
   ORB 30 2R          30-minute range, signals until 12:30
   ORB 5 In-Play      5-minute range, only stocks in play (gap >= 1 %, relative volume >= 1.5), until 10:30
+  B: In-Play ATR     the live setup B: 15-minute range on stocks in play until 10:30, stop 1.5 x ATR, 2R
   VWAP-Rücksetzer    a trending stock dips to its VWAP and closes back on the right side: with the trend
   Gap-Fade           a gap of 2 % or more that fails by 10:00 is traded back toward yesterday's close
 
 Long and short alike (a short is the long rule on the mirrored price, features.mirror).
+Stops fill realistically: halfway between the stop price and the bar's low (SLIP), never above the
+bar's open. Targets fill at the target (a limit order).
 """
 import os
 import sys
@@ -25,6 +28,7 @@ import features as fx  # noqa: E402
 
 FLAT = 76          # the 15:50 bar closes at 15:55
 MIN_RISK, MAX_RISK = 0.15, 2.5   # risk as % of the price
+SLIP = 0.5         # features.stop_fill: how far past its price a stop fills
 
 
 def _cents_down(x):
@@ -62,7 +66,7 @@ def _trade(sym, date, side, D, k, stop, target, exit_mode="fixed", atr=None, k_a
         hard = sig - 1.5 * risk
         for i, b in enumerate(after):
             if b["l"] <= hard:
-                r = (hard - fill) / risk
+                r = (fx.stop_fill(b, hard, SLIP) - fill) / risk
                 break
             if b["h"] >= target:
                 r = (target - fill) / risk
@@ -75,7 +79,7 @@ def _trade(sym, date, side, D, k, stop, target, exit_mode="fixed", atr=None, k_a
             r = (after[-1]["c"] - fill) / risk
     else:
         r = fx.simulate_exit(after, fill, stop, target if target is not None else fill + 999 * risk, risk,
-                             exit_mode, atr_value=atr, k=k_atr)
+                             exit_mode, atr_value=atr, k=k_atr, slip=SLIP)
     return {"tactic": tactic, "sym": sym, "date": date, "side": side, "bar": k, "R": round(r, 6)}
 
 
@@ -112,7 +116,12 @@ def orb(sym, date, side, D, prev_c, past, spy, p):
         a = ochg(D, k)
         if a is not None and ch is not None and a - ch < 0:
             return None                      # the stock is not stronger than the market
-    stop = _cents_down((oh + ol) / 2)
+    if p.get("stop_atr"):
+        stop = fx.stop_atr(D[:k + 1], round(D[k]["c"], 2), p["stop_atr"])
+        if stop is None:
+            return None
+    else:
+        stop = _cents_down((oh + ol) / 2)
     risk = round(D[k]["c"], 2) - stop
     target = round(round(D[k]["c"], 2) + p.get("target_r", 2.0) * risk, 2)
     atr = fx.atr(D[:k + 1]) if p.get("exit") == "trail_atr" else None
@@ -166,6 +175,7 @@ TACTICS = [
      "strength": True},
     {"name": "ORB 30 2R", "fn": orb, "or_minutes": 30, "last_slot": 35, "max_over": 0.75, "gap_filter": True},
     {"name": "ORB 5 In-Play", "fn": orb, "or_minutes": 5, "last_slot": 11, "in_play": True},
+    {"name": "B: In-Play ATR", "fn": orb, "or_minutes": 15, "last_slot": 11, "in_play": True, "stop_atr": 1.5},
     {"name": "VWAP-Rücksetzer", "fn": vwap_pullback},
     {"name": "Gap-Fade", "fn": gap_fade},
 ]
